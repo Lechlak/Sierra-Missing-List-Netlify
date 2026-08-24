@@ -79,6 +79,144 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
+    const apiKeyInput = document.getElementById("api-key");
+    const apiSecretInput = document.getElementById("api-secret");
+    const fetchReportsBtn = document.getElementById("fetch-reports-btn");
+    const reportSelection = document.getElementById("report-selection");
+    const reportDropdown = document.getElementById("report-dropdown");
+    const processReportBtn = document.getElementById("process-report-btn");
+
+    let apiToken = "";
+    const apiBaseUrl = "https://sandbox.iii.com/iii/sierra-api/v6";
+
+    fetchReportsBtn.addEventListener("click", async () => {
+        const apiKey = apiKeyInput.value.trim();
+        const apiSecret = apiSecretInput.value.trim();
+        if (!apiKey || !apiSecret) {
+            statusMsg.textContent = "Please provide both API Key and API Secret.";
+            statusMsg.className = "error-message";
+            return;
+        }
+
+        statusMsg.textContent = "Authenticating...";
+        statusMsg.className = "";
+
+        try {
+            const authString = btoa(`${apiKey}:${apiSecret}`);
+            const tokenResponse = await fetch(`${apiBaseUrl}/token`, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Basic ${authString}`,
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                },
+                body: 'grant_type=client_credentials'
+            });
+
+            if (!tokenResponse.ok) {
+                throw new Error(`Authentication failed: ${tokenResponse.status} ${tokenResponse.statusText}`);
+            }
+
+            const tokenData = await tokenResponse.json();
+            apiToken = tokenData.access_token;
+
+            statusMsg.textContent = "Fetching reports...";
+
+            const reportsResponse = await fetch(`${apiBaseUrl}/titlepaging/reports/`, {
+                headers: {
+                    'Authorization': `Bearer ${apiToken}`
+                }
+            });
+
+            if (!reportsResponse.ok) {
+                throw new Error(`Failed to fetch reports: ${reportsResponse.status} ${reportsResponse.statusText}`);
+            }
+
+            const reportsData = await reportsResponse.json();
+
+            if (reportsData.entries && reportsData.entries.length > 0) {
+                reportDropdown.innerHTML = '';
+                reportsData.entries.forEach(report => {
+                    const option = document.createElement("option");
+                    option.value = report.id;
+                    option.textContent = `Report ID: ${report.id} - Created: ${new Date(report.createdDate).toLocaleString()}`;
+                    reportDropdown.appendChild(option);
+                });
+
+                reportSelection.style.display = "block";
+                statusMsg.textContent = "Reports fetched successfully.";
+            } else {
+                statusMsg.textContent = "No paging reports found.";
+                reportSelection.style.display = "none";
+            }
+
+        } catch (err) {
+            console.error(err);
+            statusMsg.textContent = `API Error: ${err.message}`;
+            statusMsg.className = "error-message";
+            reportSelection.style.display = "none";
+        }
+    });
+
+    processReportBtn.addEventListener("click", async () => {
+        const reportId = reportDropdown.value;
+        if (!reportId) return;
+
+        statusMsg.textContent = "Fetching report entries...";
+        statusMsg.className = "";
+        actionsSection.style.display = "none";
+
+        if (table) {
+            table.destroy();
+        }
+
+        try {
+            const reportResponse = await fetch(`${apiBaseUrl}/titlepaging/reports/${reportId}`, {
+                headers: {
+                    'Authorization': `Bearer ${apiToken}`
+                }
+            });
+
+            if (!reportResponse.ok) {
+                throw new Error(`Failed to fetch report entries: ${reportResponse.status} ${reportResponse.statusText}`);
+            }
+
+            const reportData = await reportResponse.json();
+
+            if (!reportData.entries || reportData.entries.length === 0) {
+                statusMsg.textContent = "The selected report contains no entries.";
+                return;
+            }
+
+            const bibIds = new Set();
+            const itemIds = new Set();
+
+            reportData.entries.forEach(entry => {
+                if (entry.id && entry.id.recordId && entry.id.recordType) {
+                    if (entry.id.recordType.toLowerCase() === 'bib' || entry.id.recordType.toLowerCase() === 'b') {
+                         bibIds.add(entry.id.recordId);
+                    }
+                }
+
+                if (entry.availableItems && Array.isArray(entry.availableItems)) {
+                    entry.availableItems.forEach(itemId => itemIds.add(itemId));
+                }
+            });
+
+            const bibIdsArray = Array.from(bibIds);
+            const itemIdsArray = Array.from(itemIds);
+
+            originalFileName = `TitlePagingReport-${reportId}.csv`;
+            isClaimOrCleanup = false;
+
+            await fetchDetailsAndMapData(bibIdsArray, itemIdsArray);
+
+        } catch(err) {
+            console.error(err);
+            statusMsg.textContent = `API Error: ${err.message}`;
+            statusMsg.className = "error-message";
+        }
+    });
+
     exportBtn.addEventListener("click", async () => {
         if (!table) return;
         
@@ -262,6 +400,94 @@ async function exportData() {
     const zipFilename = `${locationName} - ${month}.zip`;
     
     saveAs(zipBuffer, zipFilename);
+}
+
+async function fetchDetailsAndMapData(bibIds, itemIds) {
+    document.getElementById("status-message").textContent = "Fetching Bib and Item details...";
+
+    try {
+        const bibMap = new Map();
+        const itemMap = new Map();
+
+        // Fetch Bibs in batches of 50 to avoid long URLs
+        for (let i = 0; i < bibIds.length; i += 50) {
+            const batch = bibIds.slice(i, i + 50);
+            const queryParams = new URLSearchParams({
+                id: batch.join(','),
+                fields: 'author,title'
+            });
+
+            const res = await fetch(`https://sandbox.iii.com/iii/sierra-api/v6/bibs?${queryParams}`, {
+                headers: { 'Authorization': `Bearer ${apiToken}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.entries) {
+                    data.entries.forEach(bib => {
+                        bibMap.set(bib.id, bib);
+                    });
+                }
+            }
+        }
+
+        // Fetch Items in batches of 50
+        for (let i = 0; i < itemIds.length; i += 50) {
+            const batch = itemIds.slice(i, i + 50);
+            const queryParams = new URLSearchParams({
+                id: batch.join(','),
+                fields: 'barcode,callNumber,location,createdDate,bibIds'
+            });
+
+            const res = await fetch(`https://sandbox.iii.com/iii/sierra-api/v6/items?${queryParams}`, {
+                headers: { 'Authorization': `Bearer ${apiToken}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.entries) {
+                    data.entries.forEach(item => {
+                        itemMap.set(item.id, item);
+                    });
+                }
+            }
+        }
+
+        const mappedData = [];
+
+        // Loop over items to build the mappedData, matching with their corresponding Bibs
+        itemMap.forEach(item => {
+            let author = '';
+            let title = '';
+
+            if (item.bibIds && item.bibIds.length > 0) {
+                const bib = bibMap.get(item.bibIds[0]); // Take the first bib if multiple exist
+                if (bib) {
+                    author = bib.author || '';
+                    title = bib.title || '';
+                }
+            }
+
+            mappedData.push({
+                'Call': item.callNumber || '',
+                'Author': author,
+                'Title': title,
+                'LOC': item.location && item.location.code ? item.location.code : '',
+                'BARCODE': item.barcode || '',
+                'DATE CREATED': item.createdDate || ''
+            });
+        });
+
+        if (mappedData.length > 0) {
+            processData(mappedData);
+        } else {
+            document.getElementById("status-message").textContent = "No item details found for this report.";
+            document.getElementById("status-message").className = "";
+        }
+
+    } catch (err) {
+        console.error(err);
+        document.getElementById("status-message").textContent = `Error fetching details: ${err.message}`;
+        document.getElementById("status-message").className = "error-message";
+    }
 }
 
 function processData(rawData) {

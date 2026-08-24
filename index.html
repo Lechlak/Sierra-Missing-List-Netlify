@@ -19,7 +19,21 @@
             <button id="process-btn" disabled>Process File</button>
         </div>
 
-        <div id="status-message"></div>
+        <div class="api-section" style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #ccc;">
+            <h3>Or Fetch via API</h3>
+            <div style="margin-bottom: 10px;">
+                <input type="text" id="api-key" placeholder="API Key" />
+                <input type="password" id="api-secret" placeholder="API Secret" />
+                <button id="fetch-reports-btn">Fetch Reports</button>
+            </div>
+
+            <div id="report-selection" style="display: none; margin-bottom: 10px;">
+                <select id="report-dropdown"></select>
+                <button id="process-report-btn">Process Report</button>
+            </div>
+        </div>
+
+        <div id="status-message" style="margin-top: 15px;"></div>
         
         <div class="actions-section" style="display: none;">
             <button id="export-btn">Export to ZIP</button>
